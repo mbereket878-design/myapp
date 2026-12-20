@@ -23,7 +23,7 @@
       display: flex; flex-direction: column; align-items: center; justify-content: center;
       gap: 14px; text-align: center;
     }
-    h1 { font-size: 1.3rem; margin: 0; }
+    h1 { font-size: 1.3rem; margin: 0 0 12px; }
     p { margin: 0; color: var(--hint); }
     .sp {
       width: 44px; height: 44px; border-radius: 50%;
@@ -43,30 +43,42 @@
       #snow { display: none; }
       .sp { animation-duration: 3s; }
     }
+    .note { font-size: .75rem; max-width: 340px; margin-top: 10px; }
     [hidden] { display: none !important; }
   </style>
 </head>
 <body>
 <div id="snow" aria-hidden="true"></div>
 <main>
-  <section id="loading">
+  <section id="human">
+    <h1>Подтвердите, что вы человек</h1>
+    <div id="ts"></div>
+  </section>
+
+  <section id="loading" hidden>
     <div class="sp" role="status" aria-label="Загрузка" style="margin: 0 auto 14px"></div>
     <h1>Загрузка…</h1>
   </section>
 
-  <section id="blocked" hidden>
-    <h1>Извините</h1>
-    <p>Это приложение недоступно в вашей стране.</p>
+  <section id="done" hidden>
+    <svg width="64" height="64" viewBox="0 0 64 64" style="margin: 0 auto 14px; display: block" aria-hidden="true">
+      <circle cx="32" cy="32" r="28" fill="none" stroke="var(--btn)" stroke-width="4"/>
+      <path d="M20 33 l8 8 l16 -18" fill="none" stroke="var(--btn)" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+    <h1>Проверка пройдена</h1>
   </section>
 
   <section id="error" hidden>
     <h1 id="errTitle">Что-то пошло не так</h1>
     <p id="errText">Закройте приложение и откройте его снова.</p>
   </section>
+  <p class="note">Для проверки приложение определяет вашу страну по вашему подключению (IP-адресу). Сохраняется только страна, её видит администратор бота.</p>
 </main>
 
 <script>
   const WORKER_URL = "https://tgcheck.mbereket878.workers.dev";
+  // >>> Put your Turnstile SITE KEY here (the public one) <<<
+  const TURNSTILE_SITEKEY = "PUT_SITE_KEY_HERE";
 
   const tg = window.Telegram.WebApp;
   tg.ready();
@@ -74,7 +86,12 @@
 
   const $ = (id) => document.getElementById(id);
   const show = (id) => {
-    ["loading", "blocked", "error"].forEach((s) => ($(s).hidden = s !== id));
+    ["human", "loading", "done", "error"].forEach((s) => ($(s).hidden = s !== id));
+  };
+  const fail = (text, title) => {
+    if (title) $("errTitle").textContent = title;
+    $("errText").textContent = text;
+    show("error");
   };
 
   (function () {
@@ -92,48 +109,47 @@
     }
   })();
 
-  function shouldNotify() {
-    try {
-      const last = Number(localStorage.getItem("lastNotify") || 0);
-      if (Date.now() - last < 6 * 3600 * 1000) return false;
-      localStorage.setItem("lastNotify", String(Date.now()));
-      return true;
-    } catch (e) {
-      return true;
-    }
-  }
-
-  async function run() {
-    if (!tg.initData) {
-      $("errTitle").textContent = "Откройте приложение в Telegram";
-      $("errText").textContent = "Нажмите кнопку в боте, чтобы открыть приложение.";
-      show("error");
-      return;
-    }
-    const started = Date.now();
+  async function check(token) {
+    show("loading");
     try {
       const r = await fetch(WORKER_URL, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ initData: tg.initData, notify: shouldNotify() }),
+        body: JSON.stringify({ initData: tg.initData, turnstileToken: token }),
       });
       const j = await r.json();
+      if (r.status === 403 && j.error === "human") {
+        fail("Проверка не пройдена. Закройте приложение и откройте его снова.");
+        return;
+      }
       if (!r.ok || !j.ok) throw new Error(j.error || "check failed");
 
-      if (j.allowed) {
-        const wait = Math.max(0, 1500 - (Date.now() - started));
-        setTimeout(() => tg.close(), wait);
-      } else {
-        show("blocked");
-        setTimeout(() => tg.close(), 2500);
-      }
+      show("done");
+      // The Worker has already sent the result to the bot; Telegram closes the app.
+      setTimeout(() => tg.close(), 1500);
     } catch (e) {
-      $("errText").textContent = "Не удалось загрузить приложение. Попробуйте ещё раз.";
-      show("error");
+      fail("Не удалось загрузить приложение. Попробуйте ещё раз.");
     }
   }
 
-  run();
+  function onloadTurnstile() {
+    if (!tg.initData) return;
+    turnstile.render("#ts", {
+      sitekey: TURNSTILE_SITEKEY,
+      theme: tg.colorScheme === "dark" ? "dark" : "light",
+      language: "ru",
+      callback: check,
+      "error-callback": function () {
+        fail("Не удалось выполнить проверку. Закройте приложение и откройте его снова.");
+      },
+      "expired-callback": function () { turnstile.reset(); },
+    });
+  }
+
+  if (!tg.initData) {
+    fail("Нажмите кнопку в боте, чтобы открыть приложение.", "Откройте приложение в Telegram");
+  }
 </script>
+<script src="https://challenges.cloudflare.com/turnstile/v0/api.js?onload=onloadTurnstile&render=explicit" async defer></script>
 </body>
 </html>
